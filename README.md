@@ -12,34 +12,29 @@ how RAPID-LLM prices a decode step. For the course projects, read
 
 ## ECE 201C Project 1: attention/FFN disaggregation
 
-Omri Steinberg-Tatman and Alex Zhang. After the setup below, regenerate every result in our
-presentation with one command (about five minutes on a laptop CPU):
+Omri Steinberg-Tatman and Alex Zhang. After the setup below, run:
 
 ```bash
 python reproduce.py
 ```
 
-It writes to `results/` and ends with `PASS: ...` from the consistency check. The model,
-assumptions and results are described in [PROJECT1.md](PROJECT1.md). Our settings are in
-`configs/model-config/course_project/qwen3_30b_a3b_afd.yaml`; the hardware config is the course
-`a100_80GB_1gpu.yaml`, unchanged.
+It takes about five minutes, writes `results/` and ends with `PASS`. Settings are in
+`configs/model-config/course_project/qwen3_30b_a3b_afd.yaml`; details in [PROJECT1.md](PROJECT1.md).
 
 | Slide | Result | File in `results/` |
 |---|---|---|
-| 3 | Weights on A and F (3.1 GB, 58.0 GB) | `course_baseline.csv` (`a_weight_gb`, `f_weight_gb`) |
-| 4 | Memory fit at 32K prompt (A at batch 25) | `course_sweep.csv` (`decode_a_gb`) |
-| 5 | KV size and A/F transfer cost per step (0.484 / 0.732 ms) | `model_checks.json` (`kv_bytes_per_context_token`, `af_transfer_ms_per_step_100gb_s_5us`) |
-| 6 | Zero-transfer check against stock RAPID | `model_checks.json` (`colocation_checks`) |
-| 6 | Link and compute validation | `megascalelink_validation.csv`, `koyeb_validation.csv`, `published_validation.json` |
-| 7 | Required evaluation (batch 32, prompt 2,048, output 128/256, 100 GB/s, 5 µs) | `course_baseline.csv` |
-| 8 | Eight-GPU sweep, 16 cases | `course_sweep.csv`, `matched_batch.csv` |
-| 9 | Bandwidth break-even (7.42 GB/s) | `fabric_crossover.csv`, `model_checks.json` (`serial_paf_break_even_gb_s`) |
-| 9 | Two-microbatch check (225 / 145 / 288 ms) | `course_sweep.csv` (1K prompt, 128 output, 400 GB/s, 1 µs) |
-| 10 | Output length vs. throughput (1.90× unified at 2,048) | `output_length_ablation.csv` |
-
-The scripts are `project1_disaggregation.py` (required evaluation and case studies),
-`validate_project1.py` (published benchmarks) and `check_project1_results.py` (recomputes every
-saved metric).
+| 3 | Weights on A and F | `course_baseline.csv` (`a_weight_gb`, `f_weight_gb`) |
+| 4 | Memory at 32K prompt | `course_sweep.csv` (`decode_a_gb`) |
+| 5 | KV size, A/F transfer per step | `model_checks.json` (`kv_bytes_per_context_token`, `af_transfer_ms_per_step_100gb_s_5us`) |
+| 6 | Stock RAPID check | `model_checks.json` (`colocation_checks`) |
+| 6 | Published benchmarks | `megascalelink_validation.csv`, `koyeb_validation.csv`, `published_validation.json` |
+| 7 | Required evaluation | `course_baseline.csv` |
+| 8 | Eight-GPU sweep | `course_sweep.csv`, `matched_batch.csv` |
+| 9 | Bandwidth break-even | `fabric_crossover.csv`, `model_checks.json` (`serial_paf_break_even_gb_s`) |
+| 9 | Two microbatches | `course_sweep.csv` (1K prompt, 128 output, 400 GB/s, 1 µs) |
+| 10 | Output length | `output_length_ablation.csv` |
+| 11 | Faster A or F hardware | `hardware_whatif.csv`, `model_checks.json` (`ffn_kernel_launches_per_layer`) |
+| 11 | Batch where A becomes the limit | `batch_whatif.csv`, `model_checks.json` (`attention_bound_from_batch`) |
 
 ## Setup (Python 3.12)
 

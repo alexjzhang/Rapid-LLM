@@ -12,10 +12,7 @@ import config
 from inference_timing import TimeCalculationLLMInference
 from project1_disaggregation import Link, ProjectModel, ROOT, integrate, partition_decode_ops, write_csv
 
-# All nine A100 SXM rows from Koyeb's Llama-3.1-8B hardware benchmark.
-# Fields are batch size, total input tokens, total output tokens, wall-clock
-# seconds. Derive output throughput from the same reported token count
-# and elapsed time for all nine cases.
+# Koyeb's nine Llama-3.1-8B A100 SXM rows: batch, input tokens, output tokens, wall seconds.
 KOYEB_SOURCE = "https://www.koyeb.com/docs/hardware/gpu-benchmarks#llama-31-8b-instruct"
 PUBLISHED_CASES = (
     (1, 512, 512, 6.16),
@@ -29,9 +26,8 @@ PUBLISHED_CASES = (
     (32, 131072, 32768, 36.22),
 )
 
-# Blue median-latency series from MegaScale-Infer v4 Fig. 11(a). Read the
-# 13 vector marker coordinates on PDF page 14 and round to the nearest µs.
-# The log axis has y=161.8736725 pt at 1 µs and y=148.4953352 pt at 10 µs.
+# MegaScale-Infer v4 Fig. 11(a) blue medians: 13 vector markers on PDF page 14, rounded to 1 µs.
+# Log axis: y=161.8736725 pt at 1 µs, y=148.4953352 pt at 10 µs.
 M2N_MEDIAN = (
     (2, 28), (4, 28), (8, 30), (16, 32), (32, 40), (64, 51), (128, 73),
     (256, 116), (512, 201), (1024, 373), (2048, 709), (4096, 1398), (8192, 2770),
@@ -39,8 +35,7 @@ M2N_MEDIAN = (
 
 
 def validate_link(output: Path) -> dict:
-    # The paper reports bytes per sender/receiver pair in an 8x8 test.
-    # Convert to bytes sent per NIC. Fit only the first and last points.
+    # Payload is per sender/receiver pair in an 8x8 test; each NIC sends eight. Fit the endpoints.
     payload = lambda kib: 8 * kib * 1024
     x0, y0 = M2N_MEDIAN[0]
     x1, y1 = M2N_MEDIAN[-1]
@@ -81,8 +76,7 @@ def validate(output: Path) -> None:
                 base.model_config, seq_len=prompt + tokens, decode_len=tokens, global_batch_size=batch,
             ))
             calculator = TimeCalculationLLMInference(hardware, model, "LLM", output_dir=scratch)
-            # Koyeb measures output tokens over the entire run, including
-            # prompt processing. Represent each request by the batch mean.
+            # Koyeb times the whole run, prompt included. Each request gets the batch mean.
             prefill_model = replace(model, model_config=replace(
                 model.model_config, seq_len=prompt, decode_len=0,
             ))

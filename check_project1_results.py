@@ -1,4 +1,4 @@
-"""Verify the saved Project 1 factorial, memory accounting and published checks."""
+"""Recompute and check every saved Project 1 result."""
 
 import argparse
 import csv
@@ -126,8 +126,51 @@ def verify(folder: Path) -> None:
         (2048, int(r["output"]), 32) for r in baseline}
     for batch, ms in assumptions["af_transfer_ms_per_step_100gb_s_5us"].items():
         assert math.isclose(ms, 96 * (5 / 1000 + int(batch) * 4096 / 100e6))
-    print("PASS: required batch-32 evaluation, 16 course cases, 80 max-batch and 80 matched-batch rows, "
-          "memory and transfer accounting, stock checks and published comparisons.")
+    launches = assumptions["ffn_kernel_launches_per_layer"]
+    assert 2 * 128 <= round(launches) and math.isclose(launches, round(launches))
+    grouped_saving_ms = 2 * 127 * 9e-3
+    whatif = read("hardware_whatif.csv")
+    key = lambda r: (int(r["output"]), r["a_gpu"], r["f_gpu"], float(r["f_hbm_scale"]), r["f_kernels"])
+    f_options = (("A100", 1.0), ("H100", 1.0), ("A100", 2.0), ("A100", 4.0))
+    assert len(whatif) == 32 and {key(r) for r in whatif} == {
+        (o, a, f, s, k) for o, a, (f, s), k in
+        product((128, 256), ("A100", "H100"), f_options, ("per-expert", "grouped"))}
+    by_key = {key(r): r for r in whatif}
+    for row in whatif:
+        assert (int(row["batch"]), int(row["prompt"])) == (32, 2048)
+        transfer_ms = 5 / 1000 + 32 * 4096 / 100e6
+        assert math.isclose(float(row["transfer_ms_one_way"]), transfer_ms)
+        a, f = float(row["avg_attention_ms_per_layer"]), float(row["avg_ffn_ms_per_layer"])
+        serial, ideal = float(row["serial_ms_per_token"]), float(row["ideal_ms_per_token"])
+        assert row["ideal_limit"] == "FFN" and f > a
+        assert math.isclose(serial - ideal, 48 * (a + 2 * transfer_ms), rel_tol=1e-9)
+        output, a_gpu, f_gpu, scale, kernels = key(row)
+        assert math.isclose(a, float(by_key[output, a_gpu, "A100", 1, "per-expert"]["avg_attention_ms_per_layer"]))
+        if kernels == "grouped":
+            stock = by_key[output, a_gpu, f_gpu, scale, "per-expert"]
+            assert math.isclose(float(stock["avg_ffn_ms_per_layer"]) - f, grouped_saving_ms, rel_tol=1e-9)
+    for row in baseline:
+        same = by_key[int(row["output"]), "A100", "A100", 1, "per-expert"]
+        for column in ("serial_ms_per_token", "ideal_ms_per_token"):
+            assert math.isclose(float(same[column]), float(row[column]), rel_tol=1e-10)
+    sweep = read("batch_whatif.csv")
+    assert len(sweep) == 36
+    bounds = assumptions["attention_bound_from_batch"]
+    assert bounds["A100 per-expert"] is None and bounds["H100 per-expert"] is None
+    for row in sweep:
+        batch = int(row["batch"])
+        a, f = float(row["avg_attention_ms_per_layer"]), float(row["avg_ffn_ms_per_layer"])
+        ideal = float(row["ideal_ms_per_token"])
+        assert ideal <= float(row["serial_ms_per_token"])
+        assert math.isclose(float(row["ideal_tokens_s"]), 1000 * batch / ideal)
+        assert row["ideal_limit"] == ("attention" if a >= f else "FFN")
+        bound = bounds[f"{row['gpu']} {row['f_kernels']}"]
+        assert (row["ideal_limit"] == "attention") == (bound is not None and batch >= bound)
+        if (row["gpu"], row["f_kernels"], batch) == ("A100", "per-expert", 32):
+            assert math.isclose(ideal, float(baseline[1]["ideal_ms_per_token"]), rel_tol=1e-10)
+    print("PASS: required batch-32 evaluation, hardware and batch what-ifs, 16 course cases, "
+          "80 max-batch and 80 matched-batch rows, memory and transfer accounting, stock checks and "
+          "published comparisons.")
 
 
 if __name__ == "__main__":

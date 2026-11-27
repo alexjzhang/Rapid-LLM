@@ -9,6 +9,13 @@
     "1": 0.48393215999999994,
     "64": 0.7316582399999999
   },
+  "ffn_kernel_launches_per_layer": 264.0,
+  "attention_bound_from_batch": {
+    "A100 per-expert": null,
+    "A100 grouped": 179,
+    "H100 per-expert": null,
+    "H100 grouped": 160
+  },
   "prefill_chunk_limit": 4,
   "matched_batch": 4,
   "prefill_max_chunks": {

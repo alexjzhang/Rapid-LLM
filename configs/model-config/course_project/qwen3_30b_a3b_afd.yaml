@@ -36,5 +36,5 @@ project_param:
     output_lens: [128, 256]
     link_bandwidth_gb_s: 100          # A <-> F link, decimal GB/s
     link_latency_us: 5                # per message
-    reserve_gib: 1                    # per-GPU headroom used in the 8-GPU sweep
+    reserve_gib: 1                    # per-GPU headroom
     prefill_chunk_limit: 4            # requests per prefill call in the 8-GPU sweep

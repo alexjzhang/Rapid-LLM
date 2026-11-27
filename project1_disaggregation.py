@@ -1,8 +1,4 @@
-"""ECE 201C Project 1: compose RAPID-LLM timings into P/A/F serving layouts.
-
-Every worker is one GPU. RAPID supplies prefill and decode operator times.
-This module assigns operators to workers and models the links between them.
-"""
+"""ECE 201C Project 1: split RAPID-LLM prefill and decode timings across P, A and F GPUs."""
 
 from __future__ import annotations
 
@@ -24,6 +20,7 @@ from inference_timing import TimeCalculationLLMInference
 ROOT = Path(__file__).resolve().parent
 MODEL = ROOT / "configs/model-config/course_project/qwen3_30b_a3b_afd.yaml"
 HARDWARE = ROOT / "configs/hardware-config/course_project/a100_80GB_1gpu.yaml"
+GPUS = {"A100": HARDWARE, "H100": ROOT / "configs/hardware-config/course_project/H100_SXM5_80GB.yaml"}
 GIB = 1024**3
 
 ATTENTION_OPS = ("qkv_proj", "attention", "output_proj", "layernorm1")
@@ -32,7 +29,7 @@ FFN_OPS = ("ffn1", "gelu", "ffn2", "layernorm2", "router", "moe_dispatch", "moe_
 
 @dataclass(frozen=True)
 class Link:
-    gbps: float  # Decimal gigabytes per second.
+    gbps: float  # decimal GB/s
     alpha_us: float
 
     def seconds(self, payload_bytes: int) -> float:
@@ -72,7 +69,7 @@ class DecodeTimes:
 
     def step(self, layers: int, transfer_s: float = 0, overlap: bool = False) -> float:
         if overlap:
-            # Ideal steady-state interval, with independent A/F/link resources.
+            # A, F and the link work in parallel.
             return layers * max(self.attention_s, self.ffn_s, transfer_s) + self.head_s
         return layers * (self.attention_s + self.ffn_s + 2 * transfer_s) + self.head_s
 
@@ -108,8 +105,7 @@ class ProjectModel:
         self.layers, self.hidden, self.heads = m.num_layers, m.hidden_dim, m.num_heads
         self.kv_per_token = 2 * self.layers * m.attention.kv_heads * m.head_dim * 2
         self.activation_per_sequence = self.hidden * 2
-        # Embedding, output head and final norm live with A. Expert weights and
-        # router live with F. A single worker replicates its role's weights.
+        # A holds embeddings, output head and final norm; F holds experts and router.
         attn_params = 2 * self.hidden * (m.num_heads + m.attention.kv_heads) * m.head_dim
         attn_params += self.hidden + 2 * m.head_dim
         ffn_params = 3 * self.hidden * m.moe.moe_intermediate_size * m.num_experts
@@ -118,11 +114,50 @@ class ProjectModel:
         self.f_weights = 2 * self.layers * ffn_params
         self.full_weights = self.a_weights + self.f_weights
 
-    def calculator(self, prompt: int, output: int, batch: int):
+    def calculator(self, prompt: int, output: int, batch: int, hardware=None):
         model = replace(self.model, model_config=replace(
             self.model.model_config, seq_len=prompt + output, decode_len=output, global_batch_size=batch,
         ))
-        return TimeCalculationLLMInference(self.hardware, model, "LLM", output_dir=str(self.scratch))
+        return TimeCalculationLLMInference(hardware or self.hardware, model, "LLM", output_dir=str(self.scratch))
+
+    @cache
+    def gpu(self, name: str, hbm_scale: float = 1, launch_s: float | None = None):
+        hardware = config.parse_config(GPUS[name], "hardware")
+        dram = replace(hardware.tech_config.DRAM, bandwidth=hardware.tech_config.DRAM.bandwidth * hbm_scale)
+        hardware = replace(hardware, tech_config=replace(hardware.tech_config, DRAM=dram))
+        if launch_s is not None:
+            hardware = replace(hardware, sw_config=replace(hardware.sw_config, kernel_launch_overhead=launch_s))
+        return hardware
+
+    @cache
+    def gpu_profile(self, name: str, hbm_scale: float, prompt: int, output: int, batch: int,
+                    grouped: bool = False) -> tuple[tuple[int, DecodeTimes], ...]:
+        """A and F times on one GPU type at RAPID's default sample steps."""
+        hardware = self.gpu(name, hbm_scale)
+        calculator = self.calculator(prompt, output, batch, hardware)
+        # RAPID launches each expert GEMM once per expert; a grouped kernel launches it once.
+        saved = 2 * (self.model.model_config.num_experts - 1) * hardware.sw_config.kernel_launch_overhead
+        profile = []
+        for step in (0, output - 1):
+            with redirect_stdout(self.log):
+                ops, _ = calculator._build_decode_transformer_results(
+                    batch_size=batch, total_seq_len=prompt + step + 1, use_moe_layer=True,
+                )
+            times = partition_decode_ops(ops)
+            profile.append((step, replace(times, ffn_s=times.ffn_s - saved) if grouped else times))
+        return tuple(profile)
+
+    def ffn_launches(self, prompt: int, batch: int) -> float:
+        """Kernel launches RAPID charges to F per layer."""
+        def ffn_s(hardware):
+            with redirect_stdout(self.log):
+                ops, _ = self.calculator(prompt, 1, batch, hardware)._build_decode_transformer_results(
+                    batch_size=batch, total_seq_len=prompt + 1, use_moe_layer=True,
+                )
+            return partition_decode_ops(ops).ffn_s
+
+        launch = self.hardware.sw_config.kernel_launch_overhead
+        return (ffn_s(self.hardware) - ffn_s(self.gpu("A100", 1, 0.0))) / launch
 
     @cache
     def prefill_profile(self, prompt: int, batch: int) -> tuple[float, int]:
@@ -133,8 +168,7 @@ class ProjectModel:
 
     @cache
     def prefill_capacity(self, prompt: int) -> int:
-        # Admit up to four requests per prefill call. Stock RAPID peak memory
-        # includes workspaces, so long prompts can reduce this limit.
+        # Stock peak memory includes workspaces, so long prompts can lower this.
         low = 0
         high = min(self.chunk_limit, max(
             0, (self.capacity - self.reserve - self.full_weights) // (prompt * self.kv_per_token),
@@ -155,8 +189,7 @@ class ProjectModel:
             return 0
         if not layout.unified:
             return cap
-        # Start at the decode limit. A smaller prefill chunk can leave room
-        # for the already-computed KV of more requests on this same GPU.
+        # A smaller prefill chunk can leave room for more resident KV.
         for batch in range(cap, 0, -1):
             if self.prefill_batch(prompt, batch, retain_kv=True) is not None:
                 return batch
@@ -164,8 +197,7 @@ class ProjectModel:
 
     def decode_memory(self, context: int, split: bool) -> tuple[int, int, int, int]:
         """Return static and per-request decode memory of the two roles."""
-        # Two attention score buffers, or one vocabulary logits buffer, plus
-        # double buffering of the activation handed across the A/F boundary.
+        # Scores or logits, plus double-buffered A/F activations.
         a_scratch = max(4 * self.heads * context, 2 * self.model.model_config.vocab_size)
         a_scratch += 2 * self.activation_per_sequence
         m = self.model.model_config
@@ -223,8 +255,7 @@ class ProjectModel:
         if not 1 <= batch <= max_batch:
             raise ValueError(f"{layout.name} batch {batch} exceeds limit {max_batch}")
 
-        # Two resident microbatches share the total batch in the memory-safe
-        # sensitivity check. A single stream still pays its first-step latency.
+        # Two microbatches split the resident batch within the same memory.
         chunks = (batch,)
         if mode == "two_microbatches":
             if not split or batch < 2:
@@ -236,8 +267,7 @@ class ProjectModel:
         transfers = [link.seconds(b * self.activation_per_sequence) if split else 0 for b in chunks]
         profiles = [self.decode_profile(prompt, output, b) for b in chunks]
         serial_first = profiles[0][0][1].step(self.layers, transfers[0])
-        # A pair of microbatches each consumes one service interval per
-        # iteration. Sum both intervals for the per-request token cadence.
+        # Each microbatch takes one interval per token; add them.
         step_times = [
             (group[0][0], sum(t.step(self.layers, tc, mode != "serial")
                               for (_, t), tc in zip(group, transfers)))
@@ -249,7 +279,7 @@ class ProjectModel:
             raise ValueError(f"{layout.name} cannot prefill batch {batch} at {prompt} tokens")
         prefill_s, prefill_chunk, prefill_peak = prefill
         kv_bytes = 0 if layout.unified else batch * prompt * self.kv_per_token
-        # One message per request, serialized on a worker's effective link.
+        # One message per request on the worker's link.
         kv_s = batch * link.seconds(prompt * self.kv_per_token) if kv_bytes else 0
         prefill_rate = (layout.unified or layout.prefill) * batch * output / prefill_s
         decode_rate = layout.lanes * batch * output / decode_seconds
@@ -335,6 +365,75 @@ class ProjectModel:
             })
         return rows
 
+    def split_hardware(self, a_gpu: str, f_gpu: str, f_hbm_scale: float, grouped: bool,
+                       prompt: int, output: int, batch: int) -> list[tuple[int, DecodeTimes]]:
+        a = self.gpu_profile(a_gpu, 1, prompt, output, batch)
+        f = self.gpu_profile(f_gpu, f_hbm_scale, prompt, output, batch, grouped)
+        return [(step, replace(ta, ffn_s=tf.ffn_s)) for (step, ta), (_, tf) in zip(a, f)]
+
+    def af_timing(self, steps: list[tuple[int, DecodeTimes]], output: int, tc: float) -> dict:
+        def per_token(values):
+            return integrate(list(values)) / output
+
+        a = per_token((i, t.attention_s) for i, t in steps)
+        f = per_token((i, t.ffn_s) for i, t in steps)
+        return {
+            "avg_attention_ms_per_layer": a * 1000, "avg_ffn_ms_per_layer": f * 1000,
+            "transfer_ms_one_way": tc * 1000,
+            "serial_ms_per_token": per_token((i, t.step(self.layers, tc)) for i, t in steps) * 1000,
+            "ideal_ms_per_token": per_token((i, t.step(self.layers, tc, overlap=True)) for i, t in steps) * 1000,
+            "ideal_limit": max((a, "attention"), (f, "FFN"), (tc, "link"))[1],
+        }
+
+    def hardware_whatif(self) -> list[dict]:
+        """Required evaluation with other GPUs or memory bandwidth for A and F."""
+        batch, prompt = self.model.model_config.global_batch_size, self.settings["prompt_len"]
+        link = Link(self.settings["link_bandwidth_gb_s"], self.settings["link_latency_us"])
+        tc = link.seconds(batch * self.activation_per_sequence)
+        rows = []
+        for output, a_gpu, (f_gpu, scale), grouped in product(
+                self.settings["output_lens"], GPUS, (("A100", 1), ("H100", 1), ("A100", 2), ("A100", 4)),
+                (False, True)):
+            steps = self.split_hardware(a_gpu, f_gpu, scale, grouped, prompt, output, batch)
+            rows.append({
+                "batch": batch, "prompt": prompt, "output": output, "a_gpu": a_gpu, "f_gpu": f_gpu,
+                "f_hbm_scale": scale, "f_kernels": "grouped" if grouped else "per-expert",
+                **self.af_timing(steps, output, tc),
+            })
+        return rows
+
+    def batch_whatif(self) -> tuple[list[dict], dict]:
+        """Batch sweep at the course prompt and link, A and F on the same GPU."""
+        prompt, output = self.settings["prompt_len"], max(self.settings["output_lens"])
+        link = Link(self.settings["link_bandwidth_gb_s"], self.settings["link_latency_us"])
+        a_max, _ = self.role_limits(prompt + output, 0)
+
+        def timing(gpu, grouped, batch):
+            steps = self.split_hardware(gpu, gpu, 1, grouped, prompt, output, batch)
+            return self.af_timing(steps, output, link.seconds(batch * self.activation_per_sequence))
+
+        rows, attention_bound = [], {}
+        for gpu, grouped in product(GPUS, (False, True)):
+            kernels = "grouped" if grouped else "per-expert"
+            for batch in (1, 8, 16, 32, 64, 128, 192, 256, a_max):
+                row = timing(gpu, grouped, batch)
+                rows.append({"gpu": gpu, "f_kernels": kernels, "batch": batch, "prompt": prompt,
+                             "output": output, **row,
+                             "ideal_tokens_s": 1000 * batch / row["ideal_ms_per_token"]})
+            # Smallest batch where A is at least as slow as F.
+            low, high = 1, a_max
+            if timing(gpu, grouped, high)["ideal_limit"] != "attention":
+                attention_bound[f"{gpu} {kernels}"] = None
+                continue
+            while low < high:
+                mid = (low + high) // 2
+                if timing(gpu, grouped, mid)["ideal_limit"] == "attention":
+                    high = mid
+                else:
+                    low = mid + 1
+            attention_bound[f"{gpu} {kernels}"] = low
+        return rows, attention_bound
+
 
 def write_csv(path: Path, rows: list[dict]) -> None:
     with path.open("w", newline="", encoding="utf-8") as handle:
@@ -353,6 +452,9 @@ def run(output: Path) -> None:
                  ((1024, 32, 1), (32768, 128, 4), (2048, 128, 32), (2048, 256, 32))]
         baseline = model.course_baseline()
         write_csv(output / "course_baseline.csv", baseline)
+        write_csv(output / "hardware_whatif.csv", model.hardware_whatif())
+        batch_rows, attention_bound = model.batch_whatif()
+        write_csv(output / "batch_whatif.csv", batch_rows)
         assert model.kv_per_token * 1024 == 96 * 1024**2
         assert 2 * model.layers * 64 * model.activation_per_sequence == 24 * 1024**2
         af_step_ms = {b: 2 * model.layers * Link(100, 5).seconds(b * model.activation_per_sequence) * 1e3
@@ -374,7 +476,7 @@ def run(output: Path) -> None:
                                                         fixed_batch=matched_batch))
         write_csv(output / "course_sweep.csv", rows)
         write_csv(output / "matched_batch.csv", fixed)
-        # Sweep output length at the fast fabric to isolate prefill amortization.
+        # Output-length sweep on the fast link.
         long = [model.evaluate(layout, prompt, generation, Link(400, 1), mode)
                 for prompt, generation, layout in product((1024, 32768), (32, 128, 512, 2048), LAYOUTS)
                 for mode in (("serial", "ideal", "two_microbatches") if layout.attention else ("serial",))]
@@ -384,8 +486,7 @@ def run(output: Path) -> None:
                       (1024, 32768), (25, 100, 400), (1, 5, 20, 80),
                       ("serial", "ideal", "two_microbatches"))]
         write_csv(output / "fabric_ablation.csv", fabric)
-        # Extend the range beyond the assignment endpoints to find the
-        # network crossover for a workload where serial P/A/F can win.
+        # Bandwidth sweep for a workload where serial P/A/F can win.
         reference_rate = model.evaluate(LAYOUTS[0], 1024, 512, Link(400, 20))["end_to_end_tokens_s"]
         fabric_crossover = [
             model.evaluate(LAYOUTS[-1], 1024, 512, Link(bw, 20), "serial")
@@ -407,6 +508,8 @@ def run(output: Path) -> None:
             "attention_weight_bytes": model.a_weights, "ffn_weight_bytes": model.f_weights,
             "full_weight_bytes": model.full_weights, "kv_bytes_per_context_token": model.kv_per_token,
             "af_transfer_ms_per_step_100gb_s_5us": af_step_ms,
+            "ffn_kernel_launches_per_layer": model.ffn_launches(2048, 32),
+            "attention_bound_from_batch": attention_bound,
             "prefill_chunk_limit": model.chunk_limit, "matched_batch": matched_batch,
             "prefill_max_chunks": {s: model.prefill_capacity(s) for s in (1024, 32768)},
             "colocation_checks": stock, "course_rows": len(rows), "matched_batch_rows": len(fixed),
