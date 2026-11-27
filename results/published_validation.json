@@ -1,0 +1,18 @@
+{
+  "model": "Llama-3.1-8B Instruct",
+  "hardware": "Single A100 SXM",
+  "cases": 9,
+  "mape_pct": 3.046574307254051,
+  "max_abs_error_pct": 9.808157149676667,
+  "benchmark": "https://www.koyeb.com/docs/hardware/gpu-benchmarks#llama-31-8b-instruct",
+  "scope": "Single-GPU output throughput over prefill and decode. RAPID models a synchronous batch at the published lengths. The measured rate is published output tokens per wall-clock second.",
+  "link_validation": {
+    "source": "https://arxiv.org/pdf/2504.02263v4#page=14",
+    "scope": "Figure 11(a) blue median markers, 8 senders x 8 receivers, 200 Gb/s per NIC",
+    "fitted_bandwidth_gb_s": 24.468446389496716,
+    "fitted_alpha_us": 27.33040293040293,
+    "heldout_cases": 11,
+    "heldout_mape_pct": 2.0688405395682143,
+    "note": "Median points digitized from the vector figure, rounded to the nearest microsecond."
+  }
+}

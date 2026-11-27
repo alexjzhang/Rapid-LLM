@@ -1,0 +1,40 @@
+# Model: Qwen3-30B-A3B (mixture of experts)
+# Source: https://huggingface.co/Qwen/Qwen3-30B-A3B
+# Project: 1 (attention/FFN disaggregation), required evaluation settings
+
+model_param:
+  mode: "LLM"                         # LLM, or GEMM for a single matrix multiply
+  run_type: "inference"               # inference or training
+  model_type: "llama"                 # gpt (GELU MLP), llama (SwiGLU), deepseek_v3 or glm4_moe
+  tied_embeddings: false              # input embedding shared with the output head (memory only)
+  global_batch_size: 32               # sequences served together (B)
+  gradient_accumulation_steps: 1      # training only; leave at 1
+  seq_len: 2304                       # prefill + decode tokens
+  decode_len: 256                     # decode tokens (output length)
+  hidden_dim: 2048                    # hidden size (H)
+  num_layers: 48                      # transformer layers
+  vocab_size: 151936                  # vocabulary size
+  intermediate_size: 6144             # dense feed-forward width
+  attention:
+    attention_type: "gqa"             # mha, gqa or mla
+    num_heads: 32                     # query heads
+    kv_heads: 4                       # key/value heads
+    head_dim: 128                     # width of one head (default hidden_dim / num_heads)
+    use_flashattention: true          # price attention as FlashAttention
+    attention_tile_size: 128          # FlashAttention tile size
+  moe:
+    num_experts: 128                  # experts per MoE layer (1 = dense model)
+    top_k: 8                          # experts used per token
+    moe_intermediate_size: 768        # feed-forward width of one expert
+    n_shared_experts: 0               # always-on shared experts
+    moe_layer_freq: 1                 # every Nth layer is an MoE layer
+    first_k_dense_replace: 0          # the first k layers are dense
+
+project_param:
+  afd:
+    prompt_len: 2048
+    output_lens: [128, 256]
+    link_bandwidth_gb_s: 100          # A <-> F link, decimal GB/s
+    link_latency_us: 5                # per message
+    reserve_gib: 1                    # per-GPU headroom used in the 8-GPU sweep
+    prefill_chunk_limit: 4            # requests per prefill call in the 8-GPU sweep

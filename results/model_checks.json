@@ -1,0 +1,58 @@
+{
+  "capacity_bytes": 85899345920,
+  "runtime_reserve_bytes": 1073741824,
+  "attention_weight_bytes": 3056824320,
+  "ffn_weight_bytes": 58007420928,
+  "full_weight_bytes": 61064245248,
+  "kv_bytes_per_context_token": 98304,
+  "af_transfer_ms_per_step_100gb_s_5us": {
+    "1": 0.48393215999999994,
+    "64": 0.7316582399999999
+  },
+  "prefill_chunk_limit": 4,
+  "matched_batch": 4,
+  "prefill_max_chunks": {
+    "1024": 4,
+    "32768": 1
+  },
+  "colocation_checks": [
+    {
+      "prompt": 1024,
+      "output": 32,
+      "batch": 1,
+      "stock_decode_s": 4.726849521206021,
+      "reconstructed_s": 4.726849521206019,
+      "max_sample_error_s": 5.551115123125783e-17
+    },
+    {
+      "prompt": 32768,
+      "output": 128,
+      "batch": 4,
+      "stock_decode_s": 19.811896482854106,
+      "reconstructed_s": 19.811896482854102,
+      "max_sample_error_s": 8.326672684688674e-17
+    },
+    {
+      "prompt": 2048,
+      "output": 128,
+      "batch": 32,
+      "stock_decode_s": 19.52447247206549,
+      "reconstructed_s": 19.524472472065494,
+      "max_sample_error_s": 8.326672684688674e-17
+    },
+    {
+      "prompt": 2048,
+      "output": 256,
+      "batch": 32,
+      "stock_decode_s": 39.07688971063371,
+      "reconstructed_s": 39.076889710633715,
+      "max_sample_error_s": 5.551115123125783e-17
+    }
+  ],
+  "course_rows": 80,
+  "matched_batch_rows": 80,
+  "output_ablation_rows": 40,
+  "fabric_ablation_rows": 72,
+  "serial_paf_break_even_gb_s": 7.42411187799371,
+  "crossover_unified_tokens_s": 6711.291530288406
+}
