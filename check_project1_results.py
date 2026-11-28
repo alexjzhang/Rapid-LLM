@@ -210,6 +210,8 @@ def verify(folder: Path) -> None:
     assert int(paf_32k["batch"]) == 25
     assert math.isclose(gib["25"], (float(paf_32k["decode_a_gb"]) * 1e9 + assumptions["runtime_reserve_bytes"]) / 2**30)
     assert (gib["26"] - gib["25"]) * 2**30 > 32896 * assumptions["kv_bytes_per_context_token"]
+    for chart in ("bandwidth_break_even.png", "output_length.png"):
+        assert (folder / "figures" / chart).stat().st_size > 0
     print("PASS: required batch-32 evaluation, hardware and batch what-ifs, grouped-kernel check, 16 course cases, "
           "80 max-batch and 80 matched-batch rows, memory and transfer accounting, stock checks and "
           "published comparisons.")

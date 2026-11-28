@@ -29,6 +29,7 @@ After the setup in `README.md`, `python reproduce.py` regenerates `results/` in 
 | `fabric_ablation.csv` | P/A/F over link latency and bandwidth. |
 | `fabric_crossover.csv` | Bandwidth sweep at 1K prompt, 512 output and 20 µs. |
 | `grouped_kernel_check.csv` | The eight-GPU sweep, 32K output lengths and bandwidth crossover with grouped expert kernels. |
+| `figures/` | The bandwidth break-even and output-length charts, drawn by `plot_results.py`. |
 | `model_checks.json` | Stock RAPID checks, memory constants, kernel launches, break-even bandwidth and batch. |
 | `koyeb_validation.csv` | Nine Llama-3.1-8B cases on one A100 SXM from [Koyeb](https://www.koyeb.com/docs/hardware/gpu-benchmarks#llama-31-8b-instruct), course Llama config. Rates are output tokens over modeled prefill plus decode time, or over the published wall time. |
 | `megascalelink_validation.csv` | 13 median latencies digitized from [MegaScale-Infer Fig. 11(a)](https://arxiv.org/pdf/2504.02263v4#page=14), fit on the two endpoints, 11 held out. The 8×8 test reports payload per peer, so each NIC sends eight payloads. |

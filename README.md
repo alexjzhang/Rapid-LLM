@@ -30,9 +30,9 @@ It takes about five minutes, writes `results/` and ends with `PASS`. Settings ar
 | 6 | Published benchmarks | `megascalelink_validation.csv`, `koyeb_validation.csv`, `published_validation.json` |
 | 7 | Required evaluation | `course_baseline.csv` |
 | 8 | Eight-GPU sweep | `course_sweep.csv`, `matched_batch.csv` |
-| 9 | Bandwidth break-even | `fabric_crossover.csv`, `model_checks.json` (`serial_paf_break_even_gb_s`) |
+| 9 | Bandwidth break-even | `figures/bandwidth_break_even.png`, `fabric_crossover.csv`, `model_checks.json` (`serial_paf_break_even_gb_s`) |
 | 9 | Two microbatches | `course_sweep.csv` (1K prompt, 128 output, 400 GB/s, 1 µs) |
-| 10 | Output length | `output_length_ablation.csv` |
+| 10 | Output length | `figures/output_length.png`, `output_length_ablation.csv` |
 | 8–10 | Grouped expert kernels | `grouped_kernel_check.csv`, `model_checks.json` (`unified_wins_of_16`, `grouped_serial_paf_break_even_gb_s`) |
 | 11 | Faster A or F hardware | `hardware_whatif.csv`, `model_checks.json` (`ffn_kernel_launches_per_layer`) |
 | 11 | Batch where A becomes the limit | `batch_whatif.csv`, `model_checks.json` (`attention_bound_from_batch`) |

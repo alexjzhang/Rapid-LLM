@@ -19,6 +19,7 @@ def main() -> None:
     steps = [
         ("P/A/F model, required evaluation and case studies", ["project1_disaggregation.py", "--output", output]),
         ("Published-data validation", ["validate_project1.py", "--output", output]),
+        ("Presentation charts", ["plot_results.py", output]),
         ("Consistency check", ["check_project1_results.py", output]),
     ]
     for name, args in steps:
