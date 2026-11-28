@@ -61,5 +61,15 @@
   "output_ablation_rows": 40,
   "fabric_ablation_rows": 72,
   "serial_paf_break_even_gb_s": 7.42411187799371,
-  "crossover_unified_tokens_s": 6711.291530288406
+  "crossover_unified_tokens_s": 6711.291530288406,
+  "unified_wins_of_16": {
+    "per-expert": 16,
+    "grouped": 16
+  },
+  "grouped_serial_paf_break_even_gb_s": null,
+  "grouped_crossover_unified_tokens_s": 16223.347616471003,
+  "a_gib_with_reserve_32k_prompt_128_output": {
+    "25": 79.23808670043945,
+    "26": 82.25373458862305
+  }
 }

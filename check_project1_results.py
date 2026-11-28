@@ -168,7 +168,44 @@ def verify(folder: Path) -> None:
         assert (row["ideal_limit"] == "attention") == (bound is not None and batch >= bound)
         if (row["gpu"], row["f_kernels"], batch) == ("A100", "per-expert", 32):
             assert math.isclose(ideal, float(baseline[1]["ideal_ms_per_token"]), rel_tol=1e-10)
-    print("PASS: required batch-32 evaluation, hardware and batch what-ifs, 16 course cases, "
+    grouped = read("grouped_kernel_check.csv")
+    studies = [r["study"] for r in grouped]
+    assert [studies.count(s) for s in ("sweep", "output_length", "fabric_crossover")] == [80, 12, 9]
+    case = lambda r: (int(r["prompt"]), int(r["output"]), float(r["bandwidth_gb_s"]),
+                      float(r["message_latency_us"]), r["layout"], r["mode"])
+    stock = {case(r): r for r in rows + read("output_length_ablation.csv") + read("fabric_crossover.csv")}
+    for row in grouped:
+        if case(row) not in stock:
+            assert case(row) == (1024, 512, 400, 20, "Unified", "serial")
+            assert float(row["end_to_end_tokens_s"]) > assumptions["crossover_unified_tokens_s"]
+            continue
+        same = stock[case(row)]
+        assert int(row["batch"]) == int(same["batch"])
+        assert math.isclose(float(row["prefill_ms"]), float(same["prefill_ms"]))
+        assert float(row["tpot_ms"]) < float(same["tpot_ms"])
+        assert float(row["end_to_end_tokens_s"]) >= float(same["end_to_end_tokens_s"])
+
+    def unified_wins(data):
+        cases = {}
+        for r in data:
+            cases.setdefault(case(r)[:4], {})[r["layout"], r["mode"]] = float(r["end_to_end_tokens_s"])
+        return sum(max(c, key=c.get)[0] == "Unified" for c in cases.values())
+
+    assert assumptions["unified_wins_of_16"] == {
+        "per-expert": unified_wins(rows), "grouped": unified_wins([r for r in grouped if r["study"] == "sweep"])}
+    crossover = [r for r in grouped if r["study"] == "fabric_crossover"]
+    reference = float(crossover[0]["end_to_end_tokens_s"])
+    assert crossover[0]["layout"] == "Unified"
+    assert math.isclose(reference, assumptions["grouped_crossover_unified_tokens_s"])
+    best_paf = max(float(r["end_to_end_tokens_s"]) for r in crossover[1:])
+    assert (assumptions["grouped_serial_paf_break_even_gb_s"] is None) == (best_paf < reference)
+    gib = assumptions["a_gib_with_reserve_32k_prompt_128_output"]
+    assert gib["25"] <= 80 < gib["26"]
+    paf_32k = next(r for r in rows if case(r) == (32768, 128, 400, 1, "P/A/F", "serial"))
+    assert int(paf_32k["batch"]) == 25
+    assert math.isclose(gib["25"], (float(paf_32k["decode_a_gb"]) * 1e9 + assumptions["runtime_reserve_bytes"]) / 2**30)
+    assert (gib["26"] - gib["25"]) * 2**30 > 32896 * assumptions["kv_bytes_per_context_token"]
+    print("PASS: required batch-32 evaluation, hardware and batch what-ifs, grouped-kernel check, 16 course cases, "
           "80 max-batch and 80 matched-batch rows, memory and transfer accounting, stock checks and "
           "published comparisons.")
 

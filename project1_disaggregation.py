@@ -135,8 +135,7 @@ class ProjectModel:
         """A and F times on one GPU type at RAPID's default sample steps."""
         hardware = self.gpu(name, hbm_scale)
         calculator = self.calculator(prompt, output, batch, hardware)
-        # RAPID launches each expert GEMM once per expert; a grouped kernel launches it once.
-        saved = 2 * (self.model.model_config.num_experts - 1) * hardware.sw_config.kernel_launch_overhead
+        saved = self.grouped_saving(hardware)
         profile = []
         for step in (0, output - 1):
             with redirect_stdout(self.log):
@@ -146,6 +145,10 @@ class ProjectModel:
             times = partition_decode_ops(ops)
             profile.append((step, replace(times, ffn_s=times.ffn_s - saved) if grouped else times))
         return tuple(profile)
+
+    def grouped_saving(self, hardware) -> float:
+        # RAPID launches each expert GEMM once per expert; a grouped kernel launches it once.
+        return 2 * (self.model.model_config.num_experts - 1) * hardware.sw_config.kernel_launch_overhead
 
     def ffn_launches(self, prompt: int, batch: int) -> float:
         """Kernel launches RAPID charges to F per layer."""
@@ -219,7 +222,12 @@ class ProjectModel:
                    if split else (available - a) // each_a)
 
     @cache
-    def decode_profile(self, prompt: int, output: int, batch: int) -> tuple[tuple[int, DecodeTimes], ...]:
+    def decode_profile(self, prompt: int, output: int, batch: int,
+                       grouped: bool = False) -> tuple[tuple[int, DecodeTimes], ...]:
+        if grouped:
+            saved = self.grouped_saving(self.hardware)
+            return tuple((step, replace(t, ffn_s=t.ffn_s - saved))
+                         for step, t in self.decode_profile(prompt, output, batch))
         calculator = self.calculator(prompt, output, batch)
         stride = max(32, output // 4)
         steps = sorted({0, output - 1, *range(stride - 1, output, stride)})
@@ -248,7 +256,7 @@ class ProjectModel:
         return None
 
     def evaluate(self, layout: Layout, prompt: int, output: int, link: Link,
-                 mode: str = "serial", fixed_batch: int | None = None) -> dict:
+                 mode: str = "serial", fixed_batch: int | None = None, grouped: bool = False) -> dict:
         split = bool(layout.attention)
         max_batch = self.max_batch(layout, prompt, output)
         batch = max_batch if fixed_batch is None else fixed_batch
@@ -265,7 +273,7 @@ class ProjectModel:
             raise ValueError(f"Unsupported layout and timing mode: {layout.name}, {mode}")
 
         transfers = [link.seconds(b * self.activation_per_sequence) if split else 0 for b in chunks]
-        profiles = [self.decode_profile(prompt, output, b) for b in chunks]
+        profiles = [self.decode_profile(prompt, output, b, grouped) for b in chunks]
         serial_first = profiles[0][0][1].step(self.layers, transfers[0])
         # Each microbatch takes one interval per token; add them.
         step_times = [
@@ -493,16 +501,50 @@ def run(output: Path) -> None:
             for bw in (0.5, 1, 2, 5, 10, 25, 100, 400)
         ]
         write_csv(output / "fabric_crossover.csv", fabric_crossover)
-        low, high = 0.5, 400.0
         assert fabric_crossover[0]["end_to_end_tokens_s"] < reference_rate
         assert fabric_crossover[-1]["end_to_end_tokens_s"] > reference_rate
-        for _ in range(36):
-            mid = (low + high) / 2
-            result = model.evaluate(LAYOUTS[-1], 1024, 512, Link(mid, 20), "serial")
-            if result["end_to_end_tokens_s"] < reference_rate:
-                low = mid
-            else:
-                high = mid
+
+        def break_even(reference, grouped=False):
+            low, high = 0.5, 400.0
+            for _ in range(36):
+                mid = (low + high) / 2
+                result = model.evaluate(LAYOUTS[-1], 1024, 512, Link(mid, 20), "serial", grouped=grouped)
+                if result["end_to_end_tokens_s"] < reference:
+                    low = mid
+                else:
+                    high = mid
+            return (low + high) / 2
+
+        # Eight-GPU studies with grouped expert kernels.
+        grouped = [
+            {"study": "sweep", **model.evaluate(layout, prompt, generation, Link(bw, alpha), mode, grouped=True)}
+            for prompt, generation, bw, alpha in product((1024, 32768), (32, 128), (25, 400), (1, 20))
+            for layout in LAYOUTS
+            for mode in (("serial", "ideal", "two_microbatches") if layout.attention else ("serial",))
+        ]
+        grouped += [
+            {"study": "output_length", **model.evaluate(layout, 32768, generation, Link(400, 1), grouped=True)}
+            for generation, layout in product((32, 128, 512, 2048), LAYOUTS)
+        ]
+        grouped_crossover = [
+            {"study": "fabric_crossover", **model.evaluate(layout, 1024, 512, Link(bw, 20), grouped=True)}
+            for layout, bw in ((LAYOUTS[0], 400), *((LAYOUTS[-1], bw) for bw in (0.5, 1, 2, 5, 10, 25, 100, 400)))
+        ]
+        grouped += grouped_crossover
+        write_csv(output / "grouped_kernel_check.csv", grouped)
+
+        def unified_wins(results):
+            cases = {}
+            for r in results:
+                key = (r["prompt"], r["output"], r["bandwidth_gb_s"], r["message_latency_us"])
+                cases.setdefault(key, {})[r["layout"], r["mode"]] = r["end_to_end_tokens_s"]
+            return sum(max(c, key=c.get)[0] == "Unified" for c in cases.values())
+
+        grouped_reference = grouped_crossover[0]["end_to_end_tokens_s"]
+        grouped_break_even = None
+        if max(r["end_to_end_tokens_s"] for r in grouped_crossover[1:]) > grouped_reference:
+            grouped_break_even = break_even(grouped_reference, grouped=True)
+        a, each_a, _, _ = model.decode_memory(32768 + 128, True)
         assumptions = {
             "capacity_bytes": model.capacity, "runtime_reserve_bytes": model.reserve,
             "attention_weight_bytes": model.a_weights, "ffn_weight_bytes": model.f_weights,
@@ -514,8 +556,14 @@ def run(output: Path) -> None:
             "prefill_max_chunks": {s: model.prefill_capacity(s) for s in (1024, 32768)},
             "colocation_checks": stock, "course_rows": len(rows), "matched_batch_rows": len(fixed),
             "output_ablation_rows": len(long), "fabric_ablation_rows": len(fabric),
-            "serial_paf_break_even_gb_s": (low + high) / 2,
+            "serial_paf_break_even_gb_s": break_even(reference_rate),
             "crossover_unified_tokens_s": reference_rate,
+            "unified_wins_of_16": {"per-expert": unified_wins(rows),
+                                   "grouped": unified_wins([r for r in grouped if r["study"] == "sweep"])},
+            "grouped_serial_paf_break_even_gb_s": grouped_break_even,
+            "grouped_crossover_unified_tokens_s": grouped_reference,
+            "a_gib_with_reserve_32k_prompt_128_output": {
+                b: (a + b * each_a + model.reserve) / GIB for b in (25, 26)},
         }
         (output / "model_checks.json").write_text(json.dumps(assumptions, indent=2) + "\n")
         print(json.dumps(assumptions, indent=2))
