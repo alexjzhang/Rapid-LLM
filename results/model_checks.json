@@ -10,6 +10,10 @@
     "64": 0.7316582399999999
   },
   "ffn_kernel_launches_per_layer": 264.0,
+  "prefill_launches_by_experts": {
+    "128": 13062.000000000013,
+    "64": 6917.999999999996
+  },
   "attention_bound_from_batch": {
     "A100 per-expert": null,
     "A100 grouped": 179,
@@ -67,7 +71,7 @@
     "grouped": 16
   },
   "grouped_serial_paf_break_even_gb_s": null,
-  "grouped_crossover_unified_tokens_s": 16223.347616471003,
+  "grouped_crossover_unified_tokens_s": 18243.40772606204,
   "a_gib_with_reserve_32k_prompt_128_output": {
     "25": 79.23808670043945,
     "26": 82.25373458862305

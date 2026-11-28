@@ -128,6 +128,8 @@ def verify(folder: Path) -> None:
         assert math.isclose(ms, 96 * (5 / 1000 + int(batch) * 4096 / 100e6))
     launches = assumptions["ffn_kernel_launches_per_layer"]
     assert 2 * 128 <= round(launches) and math.isclose(launches, round(launches))
+    prefill_launches = assumptions["prefill_launches_by_experts"]
+    assert math.isclose(prefill_launches["128"] - prefill_launches["64"], 48 * 2 * 64)
     grouped_saving_ms = 2 * 127 * 9e-3
     whatif = read("hardware_whatif.csv")
     key = lambda r: (int(r["output"]), r["a_gpu"], r["f_gpu"], float(r["f_hbm_scale"]), r["f_kernels"])
@@ -180,8 +182,11 @@ def verify(folder: Path) -> None:
             assert float(row["end_to_end_tokens_s"]) > assumptions["crossover_unified_tokens_s"]
             continue
         same = stock[case(row)]
-        assert int(row["batch"]) == int(same["batch"])
-        assert math.isclose(float(row["prefill_ms"]), float(same["prefill_ms"]))
+        batch, chunk = int(row["batch"]), int(row["prefill_chunk"])
+        assert (batch, chunk) == (int(same["batch"]), int(same["prefill_chunk"]))
+        calls = math.ceil(batch / chunk)
+        assert math.isclose(float(same["prefill_ms"]) - float(row["prefill_ms"]),
+                            calls * 48 * grouped_saving_ms, rel_tol=1e-9)
         assert float(row["tpot_ms"]) < float(same["tpot_ms"])
         assert float(row["end_to_end_tokens_s"]) >= float(same["end_to_end_tokens_s"])
 

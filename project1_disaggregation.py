@@ -162,8 +162,25 @@ class ProjectModel:
         launch = self.hardware.sw_config.kernel_launch_overhead
         return (ffn_s(self.hardware) - ffn_s(self.gpu("A100", 1, 0.0))) / launch
 
+    def prefill_launches(self, experts: int) -> float:
+        """Kernel launches RAPID charges to one 1K-token prefill with this many experts."""
+        m = self.model.model_config
+        model = replace(self.model, model_config=replace(
+            m, seq_len=1024, decode_len=0, global_batch_size=1, moe=replace(m.moe, num_experts=experts),
+        ))
+
+        def seconds(hardware):
+            with redirect_stdout(self.log):
+                return TimeCalculationLLMInference(hardware, model, "LLM", output_dir=str(self.scratch)).calc_time()[0]
+
+        launch = self.hardware.sw_config.kernel_launch_overhead
+        return (seconds(self.hardware) - seconds(self.gpu("A100", 1, 0.0))) / launch
+
     @cache
-    def prefill_profile(self, prompt: int, batch: int) -> tuple[float, int]:
+    def prefill_profile(self, prompt: int, batch: int, grouped: bool = False) -> tuple[float, int]:
+        if grouped:
+            seconds, peak = self.prefill_profile(prompt, batch)
+            return seconds - self.layers * self.grouped_saving(self.hardware), peak
         calculator = self.calculator(prompt, 0, batch)
         with redirect_stdout(self.log):
             time_s, _ = calculator.calc_time()
@@ -240,16 +257,17 @@ class ProjectModel:
             profiles.append((step, partition_decode_ops(ops)))
         return tuple(profiles)
 
-    def prefill_batch(self, prompt: int, batch: int, *, retain_kv: bool) -> tuple[float, int, int] | None:
+    def prefill_batch(self, prompt: int, batch: int, *, retain_kv: bool,
+                      grouped: bool = False) -> tuple[float, int, int] | None:
         largest_chunk = min(batch, self.prefill_capacity(prompt))
         kv_per_request = prompt * self.kv_per_token if retain_kv else 0
         for chunk in range(largest_chunk, 0, -1):
             full_chunks, remainder = divmod(batch, chunk)
-            seconds, peak = self.prefill_profile(prompt, chunk)
+            seconds, peak = self.prefill_profile(prompt, chunk, grouped)
             peak += (full_chunks - 1) * chunk * kv_per_request
             tail_seconds = 0
             if remainder:
-                tail_seconds, tail_peak = self.prefill_profile(prompt, remainder)
+                tail_seconds, tail_peak = self.prefill_profile(prompt, remainder, grouped)
                 peak = max(peak, tail_peak + full_chunks * chunk * kv_per_request)
             if peak + self.reserve <= self.capacity:
                 return seconds * full_chunks + tail_seconds, chunk, peak
@@ -282,7 +300,7 @@ class ProjectModel:
             for group in zip(*profiles)
         ]
         decode_seconds = integrate(step_times)
-        prefill = self.prefill_batch(prompt, batch, retain_kv=bool(layout.unified))
+        prefill = self.prefill_batch(prompt, batch, retain_kv=bool(layout.unified), grouped=grouped)
         if prefill is None:
             raise ValueError(f"{layout.name} cannot prefill batch {batch} at {prompt} tokens")
         prefill_s, prefill_chunk, prefill_peak = prefill
@@ -551,6 +569,7 @@ def run(output: Path) -> None:
             "full_weight_bytes": model.full_weights, "kv_bytes_per_context_token": model.kv_per_token,
             "af_transfer_ms_per_step_100gb_s_5us": af_step_ms,
             "ffn_kernel_launches_per_layer": model.ffn_launches(2048, 32),
+            "prefill_launches_by_experts": {e: model.prefill_launches(e) for e in (128, 64)},
             "attention_bound_from_batch": attention_bound,
             "prefill_chunk_limit": model.chunk_limit, "matched_batch": matched_batch,
             "prefill_max_chunks": {s: model.prefill_capacity(s) for s in (1024, 32768)},
